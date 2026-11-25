@@ -1,11 +1,13 @@
 # Keeps the Supabase Free-tier project awake.
-# Free projects are paused after 7 days without activity; pinging every
-# 3 days keeps it active even when nobody uses the app.
+# Free projects are paused after 7 days without activity. Calls the
+# public.keepalive() Postgres function daily so each ping runs a real query.
+# Note: GitHub disables schedules in public repos after 60 days without
+# repo activity; re-enable from the Actions tab if that happens.
 name: Supabase keep-alive
 
 on:
   schedule:
-    - cron: "0 12 */3 * *" # every 3 days at 12:00 UTC
+    - cron: "17 12 * * *" # every day at 12:17 UTC
   workflow_dispatch: # allows a manual run from the Actions tab
 
 jobs:
@@ -18,17 +20,14 @@ jobs:
     steps:
       - name: Ping Supabase
         run: |
-          fail=0
-          for path in /rest/v1/ /auth/v1/health; do
-            code=$(curl -s -o /dev/null -m 30 -w "%{http_code}" \
-              -H "apikey: $SUPABASE_KEY" "$SUPABASE_URL$path")
-            echo "$path -> HTTP $code"
-            # 000 = unreachable (project paused/deleted), 5xx = server down
-            if [ "$code" = "000" ] || [ "$code" -ge 500 ]; then
-              fail=1
-            fi
-          done
-          if [ "$fail" = "1" ]; then
-            echo "::error::Supabase project unreachable - check the dashboard (it may be paused)."
+          code=$(curl -sS -o response.txt -m 30 -w "%{http_code}" \
+            --retry 3 --retry-all-errors --retry-delay 10 \
+            -X POST -H "apikey: $SUPABASE_KEY" \
+            -H "Content-Type: application/json" -d '{}' \
+            "$SUPABASE_URL/rest/v1/rpc/keepalive") || true
+          echo "keepalive -> HTTP $code"
+          cat response.txt || true
+          if [ "$code" != "200" ]; then
+            echo "::error::Supabase keep-alive query failed (HTTP $code) - check the dashboard."
             exit 1
           fi
